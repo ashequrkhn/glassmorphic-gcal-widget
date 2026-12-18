@@ -1,0 +1,17 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+src-tauri/target/
+
+# Secrets & environment files
+.env
+.env.*
+*.pem
+*.key
+session.json
+settings.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
