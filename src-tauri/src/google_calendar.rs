@@ -163,10 +163,13 @@ pub fn load_session(app: &AppHandle) -> Result<OAuthSession, String> {
             .map_err(|e| format!("Failed to parse session: {e}"));
     }
 
-    // Migrate legacy plaintext session.json to DPAPI on first load
+    // Migrate legacy plaintext session.json to DPAPI on first load (Windows only)
     let session: OAuthSession =
         serde_json::from_str(trimmed).map_err(|e| format!("Failed to parse session: {e}"))?;
-    let _ = save_session(app, &session);
+    #[cfg(windows)]
+    {
+        let _ = save_session(app, &session);
+    }
     Ok(session)
 }
 
