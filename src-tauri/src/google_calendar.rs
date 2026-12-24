@@ -1,4 +1,4 @@
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -71,19 +71,118 @@ fn session_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("session.json"))
 }
 
+#[cfg(windows)]
+fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
+
+    let mut input = CRYPT_INTEGER_BLOB {
+        cbData: plaintext.len() as u32,
+        pbData: plaintext.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptProtectData(
+            &mut input,
+            ptr::null(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return Err("Windows DPAPI encryption failed.".to_string());
+    }
+    let slice = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) };
+    let result = slice.to_vec();
+    unsafe {
+        LocalFree(output.pbData as _);
+    }
+    Ok(result)
+}
+
+#[cfg(windows)]
+fn dpapi_unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
+
+    let mut input = CRYPT_INTEGER_BLOB {
+        cbData: ciphertext.len() as u32,
+        pbData: ciphertext.as_ptr() as *mut u8,
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &mut input,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return Err("Windows DPAPI decryption failed.".to_string());
+    }
+    let slice = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) };
+    let result = slice.to_vec();
+    unsafe {
+        LocalFree(output.pbData as _);
+    }
+    Ok(result)
+}
+
 pub fn load_session(app: &AppHandle) -> Result<OAuthSession, String> {
     let path = session_path(app)?;
     if !path.exists() {
         return Ok(OAuthSession::default());
     }
     let data = fs::read_to_string(&path).map_err(|e| format!("Failed to read session: {e}"))?;
-    serde_json::from_str(&data).map_err(|e| format!("Failed to parse session: {e}"))
+    let trimmed = data.trim();
+
+    #[cfg(windows)]
+    if let Some(b64) = trimmed.strip_prefix("dpapi:") {
+        let encrypted = STANDARD
+            .decode(b64)
+            .map_err(|e| format!("Failed to decode encrypted session: {e}"))?;
+        let decrypted = dpapi_unprotect(&encrypted)?;
+        let json_str = String::from_utf8(decrypted)
+            .map_err(|e| format!("Invalid UTF-8 in decrypted session: {e}"))?;
+        return serde_json::from_str(&json_str)
+            .map_err(|e| format!("Failed to parse session: {e}"));
+    }
+
+    // Migrate legacy plaintext session.json to DPAPI on first load
+    let session: OAuthSession =
+        serde_json::from_str(trimmed).map_err(|e| format!("Failed to parse session: {e}"))?;
+    let _ = save_session(app, &session);
+    Ok(session)
 }
 
 pub fn save_session(app: &AppHandle, session: &OAuthSession) -> Result<(), String> {
     let path = session_path(app)?;
     let data =
         serde_json::to_string_pretty(session).map_err(|e| format!("Failed to serialize: {e}"))?;
+
+    #[cfg(windows)]
+    {
+        let encrypted = dpapi_protect(data.as_bytes())?;
+        let encoded = format!("dpapi:{}", STANDARD.encode(encrypted));
+        return fs::write(&path, encoded).map_err(|e| format!("Failed to write session: {e}"));
+    }
+
+    #[cfg(not(windows))]
     fs::write(&path, data).map_err(|e| format!("Failed to write session: {e}"))
 }
 
@@ -156,10 +255,18 @@ async fn get_valid_token(app: &AppHandle) -> Result<String, String> {
     Ok(token_res.access_token)
 }
 
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err("Only http/https URLs are allowed.".to_string());
+    if !url.starts_with("https://") {
+        return Err("Only https:// URLs are allowed.".to_string());
     }
     open::that(&url).map_err(|e| format!("Failed to open browser: {e}"))
 }
@@ -251,8 +358,9 @@ pub async fn start_google_sign_in(app: AppHandle) -> Result<AuthStatus, String> 
     let query_params: HashMap<String, String> = callback_url.query_pairs().into_owned().collect();
 
     if let Some(err) = query_params.get("error") {
+        let safe_err = html_escape(err);
         let html = format!(
-            "<html><body style='font-family:sans-serif;background:#e6e9ef;color:#2d3748;display:flex;align-items:center;justify-content:center;height:100vh'><div><h2>Sign-in cancelled</h2><p>Error: {err}</p><p>You can close this tab.</p></div></body></html>"
+            "<html><body style='font-family:sans-serif;background:#e6e9ef;color:#2d3748;display:flex;align-items:center;justify-content:center;height:100vh'><div><h2>Sign-in cancelled</h2><p>Error: {safe_err}</p><p>You can close this tab.</p></div></body></html>"
         );
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
