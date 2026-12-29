@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Neumorphic Calendar",
+  "productName": "Glassmorphic Calendar",
   "version": "1.0.0",
   "identifier": "com.neumorphic.gcal.widget",
   "build": {
@@ -32,7 +32,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
     "icon": [
       "icons/icon.ico",
       "icons/icon.png"

@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
@@ -9,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Settings,
+  Video,
   X,
 } from 'lucide-react';
 import MonthView from './components/MonthView';
@@ -22,7 +24,9 @@ import {
   createDemoEvents,
   DEFAULT_SETTINGS,
   DEMO_CALENDARS,
+  formatTime,
   isDeclinedByUser,
+  parseEventDates,
 } from './utils/calendarUtils';
 
 const VIEWS = [
@@ -50,6 +54,8 @@ export default function App() {
   const [eventModalState, setEventModalState] = useState(null);
   const [settingsTab, setSettingsTab] = useState(null); // null | 'filters' | 'view' | 'account'
   const [signingIn, setSigningIn] = useState(false);
+  const [toasts, setToasts] = useState([]);
+  const notifiedKeysRef = useRef(new Set());
 
   // Apply theme to root
   useEffect(() => {
@@ -218,6 +224,66 @@ export default function App() {
       setEvents((prev) => prev.filter((item) => item.id !== ev.id));
     }
   };
+
+  const playReminderChime = useCallback(() => {
+    if (!settings.notificationSound) return;
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.36);
+    } catch {
+      // Ignore audio errors
+    }
+  }, [settings.notificationSound]);
+
+  const triggerAlert = useCallback(
+    (title, body, hangoutLink = null) => {
+      playReminderChime();
+      tauriApi.sendNotification(title, body);
+      const id = `${Date.now()}-${Math.random()}`;
+      setToasts((prev) => [...prev.slice(-2), { id, title, body, hangoutLink }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 12000);
+    },
+    [playReminderChime]
+  );
+
+  // Check for upcoming meetings every 30s
+  useEffect(() => {
+    if (!settings.notificationsEnabled) return;
+    const checkUpcoming = () => {
+      const nowMs = Date.now();
+      const leadMs = (settings.reminderMinutes || 10) * 60 * 1000;
+      for (const ev of filteredEvents) {
+        const { start, isAllDay } = parseEventDates(ev);
+        if (isAllDay) continue;
+        const diff = start.getTime() - nowMs;
+        if (diff > 0 && diff <= leadMs) {
+          const key = `${ev.id}-${start.toISOString()}`;
+          if (!notifiedKeysRef.current.has(key)) {
+            notifiedKeysRef.current.add(key);
+            const mins = Math.max(1, Math.round(diff / 60000));
+            const title = ev.summary || 'Upcoming Event';
+            const body = `Starts in ${mins} min (${formatTime(start, settings.use24Hour)})`;
+            triggerAlert(title, body, ev.hangoutLink || null);
+          }
+        }
+      }
+    };
+    checkUpcoming();
+    const timer = setInterval(checkUpcoming, 30000);
+    return () => clearInterval(timer);
+  }, [filteredEvents, settings.notificationsEnabled, settings.reminderMinutes, settings.use24Hour, triggerAlert]);
 
   const handleQuickSignIn = async () => {
     if (!authStatus.hasClientId) {
@@ -484,8 +550,56 @@ export default function App() {
           }}
           onSync={syncGoogleCalendar}
           syncing={syncing}
+          onTestNotification={() =>
+            triggerAlert('Upcoming Meeting', 'Team Sync starts in 10 minutes')
+          }
           onClose={() => setSettingsTab(null)}
         />
+      )}
+
+      {/* In-App Frosted Toast Alerts */}
+      {toasts.length > 0 && (
+        <div className="toast-stack">
+          {toasts.map((t) => (
+            <div key={t.id} className="toast-banner neu-extruded">
+              <div className="neu-icon-btn" style={{ color: 'var(--accent)', flexShrink: 0 }}>
+                <Bell size={15} />
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div
+                  style={{
+                    fontWeight: 700,
+                    fontSize: 12,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {t.title}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{t.body}</div>
+              </div>
+              {t.hangoutLink && (
+                <button
+                  type="button"
+                  className="neu-btn-primary"
+                  style={{ padding: '5px 10px', fontSize: 11 }}
+                  onClick={() => tauriApi.openExternalUrl(t.hangoutLink)}
+                >
+                  <Video size={12} /> Join
+                </button>
+              )}
+              <button
+                type="button"
+                className="neu-icon-btn"
+                style={{ width: 26, height: 26 }}
+                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );
