@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Bell,
   Check,
   ExternalLink,
   Filter,
@@ -13,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { tauriApi } from '../services/tauriApi';
+import { THEMES } from '../utils/calendarUtils';
 
 export default function SettingsModal({
   initialTab = 'filters',
@@ -25,6 +27,7 @@ export default function SettingsModal({
   onSignOut,
   onSync,
   syncing,
+  onTestNotification,
   onClose,
 }) {
   const [tab, setTab] = useState(initialTab); // 'filters' | 'view' | 'account'
@@ -33,6 +36,20 @@ export default function SettingsModal({
   const [authError, setAuthError] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [showOAuthSetup, setShowOAuthSetup] = useState(!authStatus?.hasClientId);
+  const [autoStart, setAutoStart] = useState(false);
+
+  useEffect(() => {
+    tauriApi.getAutoStart().then(setAutoStart).catch(() => {});
+  }, []);
+
+  const handleToggleAutoStart = async () => {
+    try {
+      const next = await tauriApi.setAutoStart(!autoStart);
+      setAutoStart(next);
+    } catch {
+      // Ignore outside Tauri
+    }
+  };
 
   const toggleCalendar = (calId) => {
     const current = settings.enabledCalendarIds || [];
@@ -271,17 +288,90 @@ export default function SettingsModal({
               />
             </div>
 
+            <div className="form-group">
+              <label className="form-label">Theme</label>
+              <div className="theme-grid">
+                {THEMES.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`theme-card ${settings.theme === t.id ? 'active' : ''}`}
+                    onClick={() => onUpdateSettings({ theme: t.id })}
+                  >
+                    <span className="theme-preview" style={{ background: t.preview }} />
+                    <span>{t.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="setting-item neu-extruded-sm">
               <div>
-                <div className="setting-label">Dark Glass Theme</div>
-                <div className="setting-sub">Switch between Light Frost and Dark Glass</div>
+                <div className="setting-label">Upcoming Event Alerts</div>
+                <div className="setting-sub">Desktop + in-app reminder before meetings</div>
               </div>
               <button
                 type="button"
-                className={`neu-switch ${settings.theme === 'dark' ? 'on' : ''}`}
+                className={`neu-switch ${settings.notificationsEnabled ? 'on' : ''}`}
                 onClick={() =>
-                  onUpdateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
+                  onUpdateSettings({ notificationsEnabled: !settings.notificationsEnabled })
                 }
+              />
+            </div>
+
+            {settings.notificationsEnabled && (
+              <div className="form-row">
+                <div className="form-group">
+                  <label className="form-label">Remind Me Before</label>
+                  <select
+                    className="neu-select"
+                    value={settings.reminderMinutes}
+                    onChange={(e) =>
+                      onUpdateSettings({ reminderMinutes: Number(e.target.value) })
+                    }
+                  >
+                    <option value={5}>5 minutes</option>
+                    <option value={10}>10 minutes</option>
+                    <option value={15}>15 minutes</option>
+                    <option value={30}>30 minutes</option>
+                  </select>
+                </div>
+                <div className="form-group" style={{ justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="neu-btn"
+                    style={{ padding: '9px 12px', fontSize: 12 }}
+                    onClick={onTestNotification}
+                  >
+                    <Bell size={13} /> Test Alert
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="setting-item neu-extruded-sm">
+              <div>
+                <div className="setting-label">Alert Sound</div>
+                <div className="setting-sub">Play subtle chime on reminder</div>
+              </div>
+              <button
+                type="button"
+                className={`neu-switch ${settings.notificationSound ? 'on' : ''}`}
+                onClick={() =>
+                  onUpdateSettings({ notificationSound: !settings.notificationSound })
+                }
+              />
+            </div>
+
+            <div className="setting-item neu-extruded-sm">
+              <div>
+                <div className="setting-label">Start with Windows</div>
+                <div className="setting-sub">Launch widget automatically on sign-in</div>
+              </div>
+              <button
+                type="button"
+                className={`neu-switch ${autoStart ? 'on' : ''}`}
+                onClick={handleToggleAutoStart}
               />
             </div>
 

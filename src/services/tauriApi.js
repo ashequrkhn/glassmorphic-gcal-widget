@@ -1,5 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification as sendTauriNotification,
+} from '@tauri-apps/plugin-notification';
 
 const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -84,5 +89,31 @@ export const tauriApi = {
   async closeWindow() {
     if (!isTauri()) return;
     await getCurrentWindow().close();
+  },
+
+  async getAutoStart() {
+    if (!isTauri()) return false;
+    return invoke('get_auto_start');
+  },
+
+  async setAutoStart(enabled) {
+    if (!isTauri()) return false;
+    return invoke('set_auto_start', { enabled });
+  },
+
+  async sendNotification(title, body) {
+    if (!isTauri()) return;
+    try {
+      let granted = await isPermissionGranted();
+      if (!granted) {
+        const perm = await requestPermission();
+        granted = perm === 'granted';
+      }
+      if (granted) {
+        sendTauriNotification({ title, body });
+      }
+    } catch {
+      // Ignore notification errors on unsupported hosts
+    }
   },
 };

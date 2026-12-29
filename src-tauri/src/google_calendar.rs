@@ -175,6 +175,7 @@ pub fn load_session(app: &AppHandle) -> Result<OAuthSession, String> {
 
 pub fn save_session(app: &AppHandle, session: &OAuthSession) -> Result<(), String> {
     let path = session_path(app)?;
+    let tmp_path = path.with_extension("json.tmp");
     let data =
         serde_json::to_string_pretty(session).map_err(|e| format!("Failed to serialize: {e}"))?;
 
@@ -182,11 +183,16 @@ pub fn save_session(app: &AppHandle, session: &OAuthSession) -> Result<(), Strin
     {
         let encrypted = dpapi_protect(data.as_bytes())?;
         let encoded = format!("dpapi:{}", STANDARD.encode(encrypted));
-        return fs::write(&path, encoded).map_err(|e| format!("Failed to write session: {e}"));
+        fs::write(&tmp_path, encoded).map_err(|e| format!("Failed to write session: {e}"))?;
+        return fs::rename(&tmp_path, &path)
+            .map_err(|e| format!("Failed to finalize session: {e}"));
     }
 
     #[cfg(not(windows))]
-    fs::write(&path, data).map_err(|e| format!("Failed to write session: {e}"))
+    {
+        fs::write(&tmp_path, data).map_err(|e| format!("Failed to write session: {e}"))?;
+        fs::rename(&tmp_path, &path).map_err(|e| format!("Failed to finalize session: {e}"))
+    }
 }
 
 fn random_urlsafe(len_bytes: usize) -> Result<String, String> {
@@ -268,10 +274,11 @@ fn html_escape(s: &str) -> String {
 
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
-    if !url.starts_with("https://") {
-        return Err("Only https:// URLs are allowed.".to_string());
+    let parsed = Url::parse(url.trim()).map_err(|e| format!("Invalid URL: {e}"))?;
+    if parsed.scheme() != "https" || !parsed.has_host() {
+        return Err("Only valid https:// URLs are allowed.".to_string());
     }
-    open::that(&url).map_err(|e| format!("Failed to open browser: {e}"))
+    open::that(parsed.as_str()).map_err(|e| format!("Failed to open browser: {e}"))
 }
 
 #[tauri::command]
@@ -338,23 +345,30 @@ pub async fn start_google_sign_in(app: AppHandle) -> Result<AuthStatus, String> 
     open::that(auth_url.as_str())
         .map_err(|e| format!("Failed to open browser for Google Sign-In: {e}"))?;
 
-    // Wait up to 3 minutes for the OAuth callback
-    let (mut socket, _) = tokio::time::timeout(
-        std::time::Duration::from_secs(180),
-        listener.accept(),
-    )
-    .await
-    .map_err(|_| "Google Sign-In timed out after 3 minutes.".to_string())?
-    .map_err(|e| format!("Failed to accept callback connection: {e}"))?;
+    // Wait up to 3 minutes for the /callback request (ignoring /favicon.ico etc.)
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(180);
+    let (mut socket, path_part) = loop {
+        let (mut sock, _) = tokio::time::timeout_at(deadline, listener.accept())
+            .await
+            .map_err(|_| "Google Sign-In timed out after 3 minutes.".to_string())?
+            .map_err(|e| format!("Failed to accept callback connection: {e}"))?;
 
-    let mut buf = vec![0u8; 4096];
-    let n = socket
-        .read(&mut buf)
-        .await
-        .map_err(|e| format!("Failed to read callback request: {e}"))?;
-    let req_str = String::from_utf8_lossy(&buf[..n]);
-    let first_line = req_str.lines().next().unwrap_or("");
-    let path_part = first_line.split_whitespace().nth(1).unwrap_or("/");
+        let mut buf = vec![0u8; 4096];
+        let n = sock
+            .read(&mut buf)
+            .await
+            .map_err(|e| format!("Failed to read callback request: {e}"))?;
+        let req_str = String::from_utf8_lossy(&buf[..n]);
+        let first_line = req_str.lines().next().unwrap_or("");
+        let part = first_line.split_whitespace().nth(1).unwrap_or("/").to_string();
+
+        if part.starts_with("/callback") {
+            break (sock, part);
+        }
+        let _ = sock
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+    };
 
     let callback_url = Url::parse(&format!("http://127.0.0.1:{port}{path_part}"))
         .map_err(|e| format!("Invalid callback URL: {e}"))?;

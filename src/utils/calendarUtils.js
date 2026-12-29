@@ -11,8 +11,44 @@ export const DEFAULT_SETTINGS = {
   use24Hour: false,
   searchQuery: '',
   demoMode: false,
+  notificationsEnabled: true,
+  reminderMinutes: 10,
+  notificationSound: true,
   enabledCalendarIds: ['primary', 'work', 'family', 'holidays'],
 };
+
+export const THEMES = [
+  {
+    id: 'light',
+    name: 'Light Frost',
+    preview: 'linear-gradient(135deg, #e0e7ff, #bae6fd)',
+  },
+  {
+    id: 'dark',
+    name: 'Dark Glass',
+    preview: 'linear-gradient(135deg, #1e293b, #312e81)',
+  },
+  {
+    id: 'aurora',
+    name: 'Aurora',
+    preview: 'linear-gradient(135deg, #064e3b, #0e7490)',
+  },
+  {
+    id: 'sunset',
+    name: 'Sunset',
+    preview: 'linear-gradient(135deg, #fed7aa, #fecdd3)',
+  },
+  {
+    id: 'indigo',
+    name: 'Midnight',
+    preview: 'linear-gradient(135deg, #1e1b4b, #1d4ed8)',
+  },
+  {
+    id: 'clear',
+    name: 'Clear Smoke',
+    preview: 'linear-gradient(135deg, #f8fafc, #cbd5e1)',
+  },
+];
 
 export const GOOGLE_EVENT_COLORS = [
   { id: '1', name: 'Lavender', hex: '#7986cb' },

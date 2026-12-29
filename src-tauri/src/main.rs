@@ -39,8 +39,51 @@ fn save_settings(app: AppHandle, settings: serde_json::Value) -> Result<(), Stri
     fs::write(&path, data).map_err(|e| format!("Failed to write settings: {e}"))
 }
 
+#[tauri::command]
+fn get_auto_start() -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let run = hkcu
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
+            .map_err(|e| format!("Failed to open Run key: {e}"))?;
+        let val: Result<String, _> = run.get_value("GlassmorphicCalendar");
+        return Ok(val.is_ok());
+    }
+    #[cfg(not(windows))]
+    Ok(false)
+}
+
+#[tauri::command]
+fn set_auto_start(enabled: bool) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let run = hkcu
+            .open_subkey_with_flags("Software\\Microsoft\\Windows\\CurrentVersion\\Run", KEY_SET_VALUE)
+            .map_err(|e| format!("Failed to open Run key: {e}"))?;
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Failed to resolve executable path: {e}"))?;
+            let quoted = format!("\"{}\"", exe.display());
+            run.set_value("GlassmorphicCalendar", &quoted)
+                .map_err(|e| format!("Failed to enable auto-start: {e}"))?;
+        } else {
+            let _ = run.delete_value("GlassmorphicCalendar");
+        }
+        return Ok(enabled);
+    }
+    #[cfg(not(windows))]
+    Ok(false)
+}
+
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             get_auth_status,
             open_external_url,
@@ -54,6 +97,8 @@ fn main() {
             delete_event,
             load_settings,
             save_settings,
+            get_auto_start,
+            set_auto_start,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
