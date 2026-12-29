@@ -47,8 +47,10 @@ export default function App() {
     hasClientSecret: false,
   });
 
-  const [calendars, setCalendars] = useState(DEMO_CALENDARS);
-  const [events, setEvents] = useState(() => createDemoEvents());
+  const [calendars, setCalendars] = useState([]);
+  const [events, setEvents] = useState([]);
+  const [upcomingEvents, setUpcomingEvents] = useState([]);
+  const [initialized, setInitialized] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
   const [eventModalState, setEventModalState] = useState(null);
@@ -81,6 +83,8 @@ export default function App() {
         setAuthStatus(status);
       } catch {
         // Ignore
+      } finally {
+        setInitialized(true);
       }
     })();
   }, []);
@@ -105,10 +109,18 @@ export default function App() {
         return prev;
       });
 
-      const timeMin = addDays(currentDate, -45).toISOString();
-      const timeMax = addDays(currentDate, 60).toISOString();
+      const rangeStart = addDays(currentDate, -45);
+      const rangeEnd = addDays(currentDate, 60);
+      const timeMin = rangeStart.toISOString();
+      const timeMax = rangeEnd.toISOString();
+
+      const nowDate = new Date();
+      const upStart = new Date(nowDate.getTime() - 60 * 60 * 1000);
+      const upEnd = new Date(nowDate.getTime() + 24 * 60 * 60 * 1000);
+      const coversToday = rangeStart <= upStart && rangeEnd >= upEnd;
 
       const allEvents = [];
+      const reminderEvents = [];
       for (const cal of items) {
         try {
           const res = await tauriApi.fetchEvents(cal.id, timeMin, timeMax);
@@ -117,27 +129,45 @@ export default function App() {
             calendarId: cal.id,
           }));
           allEvents.push(...evs);
+
+          if (!coversToday) {
+            const upRes = await tauriApi.fetchEvents(
+              cal.id,
+              upStart.toISOString(),
+              upEnd.toISOString()
+            );
+            const upEvs = (upRes?.items || []).map((e) => ({
+              ...e,
+              calendarId: cal.id,
+            }));
+            reminderEvents.push(...upEvs);
+          }
         } catch {
           // Skip individual calendar errors
         }
       }
       setEvents(allEvents);
+      setUpcomingEvents(coversToday ? allEvents : reminderEvents);
     } finally {
       setSyncing(false);
     }
   }, [authStatus.signedIn, currentDate]);
 
   useEffect(() => {
+    if (!initialized) return;
     if (authStatus.signedIn) {
       syncGoogleCalendar();
     } else if (settings.demoMode) {
+      const demo = createDemoEvents();
       setCalendars(DEMO_CALENDARS);
-      setEvents(createDemoEvents());
+      setEvents(demo);
+      setUpcomingEvents(demo);
     } else {
       setCalendars([]);
       setEvents([]);
+      setUpcomingEvents([]);
     }
-  }, [authStatus.signedIn, settings.demoMode, syncGoogleCalendar]);
+  }, [initialized, authStatus.signedIn, settings.demoMode, syncGoogleCalendar]);
 
   const updateSettings = async (patch) => {
     const next = { ...settings, ...patch };
@@ -258,13 +288,19 @@ export default function App() {
     [playReminderChime]
   );
 
-  // Check for upcoming meetings every 30s
+  // Check for upcoming meetings every 30s (independent of displayed date range)
   useEffect(() => {
-    if (!settings.notificationsEnabled) return;
+    if (!initialized || !settings.notificationsEnabled) return;
+    if (!authStatus.signedIn && !settings.demoMode) return;
+
+    const enabled = new Set(settings.enabledCalendarIds || []);
     const checkUpcoming = () => {
       const nowMs = Date.now();
       const leadMs = (settings.reminderMinutes || 10) * 60 * 1000;
-      for (const ev of filteredEvents) {
+      for (const ev of upcomingEvents) {
+        if (enabled.size > 0 && !enabled.has(ev.calendarId)) continue;
+        if (!settings.showDeclinedEvents && isDeclinedByUser(ev)) continue;
+
         const { start, isAllDay } = parseEventDates(ev);
         if (isAllDay) continue;
         const diff = start.getTime() - nowMs;
@@ -283,7 +319,18 @@ export default function App() {
     checkUpcoming();
     const timer = setInterval(checkUpcoming, 30000);
     return () => clearInterval(timer);
-  }, [filteredEvents, settings.notificationsEnabled, settings.reminderMinutes, settings.use24Hour, triggerAlert]);
+  }, [
+    initialized,
+    authStatus.signedIn,
+    settings.demoMode,
+    upcomingEvents,
+    settings.enabledCalendarIds,
+    settings.showDeclinedEvents,
+    settings.notificationsEnabled,
+    settings.reminderMinutes,
+    settings.use24Hour,
+    triggerAlert,
+  ]);
 
   const handleQuickSignIn = async () => {
     if (!authStatus.hasClientId) {
